@@ -23,17 +23,28 @@
   --ui:#1a6b3c;--ui-hover:#155c32;--ui-text:#1a6b3c;--ui-soft-bg:#e8f5ee;--ui-soft-border:#c3e6d0;
   --row-hover:#fafaf8;--tfoot-bg:#f9f9f7;
 }
-/* FALL / THANKSGIVING — active automatically Sep 22 – Nov 30 (see theme script in <head>) */
+/* FALL / THANKSGIVING — active automatically Sep 22 through Thanksgiving Day (see theme script in <head>) */
 :root[data-theme="fall"]{
   --bg:#f8f1e5;--border:#e6d7bd;--muted:#75685a;
   --ui:#b4561b;--ui-hover:#984713;--ui-text:#984713;--ui-soft-bg:#fbeedc;--ui-soft-border:#efd3ac;
   --row-hover:#fcf6ec;--tfoot-bg:#f7eedd;
+  --banner-bg:linear-gradient(90deg,#f6e3c2,#f0cf9c 50%,#f6e3c2);--banner-fg:#6b3a12;--banner-border:#e3c590;
   --shadow:0 1px 4px rgba(90,60,20,.12);
+}
+/* CHRISTMAS / HOLIDAYS — active automatically from the day after Thanksgiving through Jan 6.
+   Deliberately NO red/green in the UI (those are goal-tier / margin colors): icy white + midnight navy,
+   with a gold-and-evergreen banner. */
+:root[data-theme="xmas"]{
+  --bg:#f1f6fb;--border:#d3dfeb;--muted:#5a6b7d;
+  --ui:#1d3f6e;--ui-hover:#14305a;--ui-text:#1d3f6e;--ui-soft-bg:#e7f0f9;--ui-soft-border:#c3d7ec;
+  --row-hover:#f5f9fd;--tfoot-bg:#e8eff7;
+  --shadow:0 1px 4px rgba(20,50,90,.12);
+  --banner-bg:linear-gradient(90deg,#14573a,#0f4a30 50%,#14573a);--banner-fg:#fdf6e3;--banner-border:#d4af37;
 }
 body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);font-size:14px;min-height:100vh}
 #auth-screen{display:none;position:fixed;inset:0;background:var(--bg);z-index:1000;align-items:center;justify-content:center}
-#season-banner{display:none;align-items:center;justify-content:center;gap:10px;padding:6px 16px;font-size:12.5px;font-weight:500;color:#6b3a12;background:linear-gradient(90deg,#f6e3c2,#f0cf9c 50%,#f6e3c2);border-bottom:1px solid #e3c590}
-#season-banner button{background:none;border:none;color:#6b3a12;cursor:pointer;font-size:15px;line-height:1;opacity:.7}
+#season-banner{display:none;align-items:center;justify-content:center;gap:10px;padding:6px 16px;font-size:12.5px;font-weight:500;color:var(--banner-fg,#6b3a12);background:var(--banner-bg,linear-gradient(90deg,#f6e3c2,#f0cf9c 50%,#f6e3c2));border-bottom:1px solid var(--banner-border,#e3c590)}
+#season-banner button{background:none;border:none;color:var(--banner-fg,#6b3a12);cursor:pointer;font-size:15px;line-height:1;opacity:.7}
 #season-banner button:hover{opacity:1}
 #auth-screen.active{display:flex}
 .auth-card{background:#fff;border:1px solid var(--border);border-radius:16px;padding:48px 40px;text-align:center;max-width:420px;width:90%;box-shadow:0 4px 24px rgba(0,0,0,.08)}
@@ -171,21 +182,35 @@ tfoot td{background:var(--tfoot-bg);font-weight:600}
 </style>
 <script>
 /* ── SEASONAL THEME ─────────────────────────────────────────────────────────
-   Automatic by date (browser's local date): Fall = Sep 22 – Nov 30.
-   Testing overrides:  ?theme=fall  (force on)   ?theme=none  (force off)   ?date=2026-11-26 (pretend it's that day)
-   To add another season later (e.g. Christmas), add a :root[data-theme="xmas"] CSS block and one more case in seasonInfo(). */
+   Automatic by date (browser's local date):
+     Fall      = Sep 22 through Thanksgiving Day
+     Christmas = day after Thanksgiving through Jan 6
+   Testing overrides:  ?theme=fall | ?theme=xmas | ?theme=none   and   ?date=2026-12-24 (pretend it's that day)
+   To add another season, add a :root[data-theme="..."] CSS block and one more branch in seasonInfo(). */
 function thanksgivingOf(y){var d=new Date(y,10,1);var firstThu=1+((4-d.getDay()+7)%7);return new Date(y,10,firstThu+21);}
 function seasonInfo(now){
   var q=new URLSearchParams(location.search);
   var dp=q.get('date');if(dp&&/^\d{4}-\d{2}-\d{2}$/.test(dp)){var a=dp.split('-');now=new Date(+a[0],+a[1]-1,+a[2]);}
-  var y=now.getFullYear();
-  var day=new Date(y,now.getMonth(),now.getDate());
-  var fallStart=new Date(y,8,22),fallEnd=new Date(y,10,30);
-  var theme=(day>=fallStart&&day<=fallEnd)?'fall':'none';
-  var force=q.get('theme');if(force==='fall'||force==='none')theme=force;
-  var tg=thanksgivingOf(y),weekBefore=new Date(tg.getFullYear(),tg.getMonth(),tg.getDate()-6),dayAfter=new Date(tg.getFullYear(),tg.getMonth(),tg.getDate()+1);
-  var thanksgivingWeek=theme==='fall'&&day>=weekBefore&&day<=dayAfter;
-  return{theme:theme,thanksgivingWeek:thanksgivingWeek};
+  var y=now.getFullYear(),m=now.getMonth(),dd=now.getDate();
+  var day=new Date(y,m,dd);
+  var tg=thanksgivingOf(y);
+  var fallStart=new Date(y,8,22);
+  var xmasStart=new Date(y,tg.getMonth(),tg.getDate()+1);
+  var theme='none';
+  if(day>=fallStart&&day<=tg)theme='fall';
+  else if(day>=xmasStart)theme='xmas';
+  else if(m===0&&dd<=6)theme='xmas';
+  var force=q.get('theme');if(force==='fall'||force==='xmas'||force==='none')theme=force;
+  var banner='';
+  if(theme==='fall'){
+    var weekBefore=new Date(y,tg.getMonth(),tg.getDate()-6);
+    banner=(day>=weekBefore&&day<=tg)?'🦃 Happy Thanksgiving to our US team from all of us at Fast Dolphin!':'🍂 Happy fall from Fast Dolphin';
+  }else if(theme==='xmas'){
+    if(m===11&&dd>=20&&dd<=26)banner='🎄 Merry Christmas · Feliz Navidad · Feliz Natal — from all of us at Fast Dolphin!';
+    else if((m===11&&dd>=27)||m===0)banner='✨ Happy New Year · Feliz Año Nuevo · Feliz Ano Novo from Fast Dolphin!';
+    else banner='❄️ Happy Holidays · Felices Fiestas · Boas Festas from all of us at Fast Dolphin';
+  }
+  return{theme:theme,banner:banner};
 }
 (function(){var s=seasonInfo(new Date());if(s.theme!=='none')document.documentElement.setAttribute('data-theme',s.theme);})();
 </script>
@@ -1545,8 +1570,8 @@ fillYW($('crY'),$('crW'),_curYear,_curWeek);
 fillCRWeekOptions();
 (function applySeasonBanner(){
   var info=seasonInfo(new Date());
-  if(info.theme!=='fall')return;
-  document.getElementById('season-banner-text').textContent=info.thanksgivingWeek?'🦃 Happy Thanksgiving to our US team from all of us at Fast Dolphin!':'🍂 Happy fall from Fast Dolphin';
+  if(info.theme==='none'||!info.banner)return;
+  document.getElementById('season-banner-text').textContent=info.banner;
   document.getElementById('season-banner').style.display='flex';
 })();
 (()=>{const sun=weekStart(_curYear,_curWeek);$('fxrange').textContent=`${fmtD(dStr(sun))} – ${fmtD(dStr(addDays(sun,6)))}`;})();
