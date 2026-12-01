@@ -6,8 +6,7 @@
 <title>Fast Dolphin – AWM</title>
 <meta name="google-signin-client_id" content="653571310953-9rrgi92pi29mndk8gdv00ke537ss6ncb.apps.googleusercontent.com">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<link rel="preconnect" href="https://small-fog-2330.ramon-osuna.workers.dev">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -263,6 +262,7 @@ function seasonInfo(now){
     <div><label>Year</label><select id="dy" onchange="renderDash()"></select></div>
     <div><label>Week</label><select id="dw" onchange="renderDash()"></select></div>
     <button class="btn btn-secondary btn-sm" onclick="loadData(true)">↻ Refresh</button>
+    <span id="data-asof" style="font-size:11px;color:var(--muted)"></span>
     <button class="btn btn-week" onclick="openWAG()">📅 Week view</button>
     <div class="fx-strip" id="fx-strip"></div>
     <div id="dfxwarn" style="display:none" class="alert-warn">⚠ No exchange rates for this week</div>
@@ -619,7 +619,7 @@ const ALLOWED_DOMAIN='fastdolphin.com';
 const S={placements:[],tdc:[],requests:[],loaded:false,loading:false,people:{bdm:[],rec:[],adm:[]},
   goals:{s1:199,s2:299,s3:399,r1:89,r2:139,r3:199,t1:1299,t2:1599,t3:1999},
   editing:null,requestMode:false,resubmitOf:null,editRequestNum:null,osdMode:'auto',currentUser:null,role:'readonly',
-  customWeeks:[],customEmployees:[],customResult:null};
+  customWeeks:[],customEmployees:[],customResult:null,needFresh:false,dataAsOf:null};
 
 const ROLES={
   'ramon.osuna@fastdolphin.com':'admin',
@@ -632,6 +632,40 @@ const ROLES={
   'sebastian.hormiga@fastdolphin.com':'placements-request',
   'felix.rojas@fastdolphin.com':'placements-request'
 };
+// NOTE: ROLES above is now only a FALLBACK (used until the Roles tab arrives with the data, or if the tab can't be read).
+// The Roles tab in the Google Sheet is the source of truth: add/remove people THERE only.
+function applyRolesFromSheet(rolesRes){
+  if(!rolesRes||rolesRes.error||!Array.isArray(rolesRes.rows)||!rolesRes.rows.length||!S.currentUser)return false;
+  const email=(S.currentUser.email||'').toLowerCase();
+  const row=rolesRes.rows.find(r=>String(r['Email']||'').trim().toLowerCase()===email);
+  const role=row?(String(row['Role']||'').trim().toLowerCase()||'readonly'):'readonly';
+  if(role!==S.role){console.log('AWM role from Sheet:',role,'(was',S.role+')');S.role=role;}
+  return true;
+}
+
+// "Data as of 10:42 · 3 min ago" next to the Refresh button, so nobody has to guess how fresh the numbers are.
+function updateAsOfLabel(){
+  const el=$('data-asof');if(!el)return;
+  if(!S.dataAsOf){el.textContent='';return;}
+  const d=new Date(S.dataAsOf);if(isNaN(d.getTime())){el.textContent='';return;}
+  const mins=Math.max(0,Math.round((Date.now()-d.getTime())/60000));
+  el.textContent='Data as of '+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+(mins>=1?' · '+mins+' min ago':' · just now');
+  el.title='Placements and exchange rates refresh automatically every few minutes. Anything saved in the app shows immediately. Click Refresh to re-read the Google Sheet now.';
+}
+setInterval(updateAsOfLabel,30000);
+
+// Heavy export libraries are loaded ONLY when someone clicks a download button.
+const LIB_URLS={xlsx:'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',jspdf:'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'};
+const _libLoads={};
+function loadScriptOnce(url){
+  if(_libLoads[url])return _libLoads[url];
+  _libLoads[url]=new Promise((resolve,reject)=>{
+    const sc=document.createElement('script');sc.src=url;sc.onload=()=>resolve();
+    sc.onerror=()=>{delete _libLoads[url];reject(new Error('Failed to load '+url));};
+    document.head.appendChild(sc);
+  });
+  return _libLoads[url];
+}
 
 const canWrite=area=>{
   if(S.role==='admin')return true;
@@ -657,7 +691,8 @@ const fmtAWM=n=>{const v=Number(n||0);return v<0?`<span class="awm-neg">($${fmt(
 const fmtAWMLink=(n,onclick)=>{const v=Number(n||0);const cls=v<0?'awm-neg':'awm-link';const disp=v<0?`($${fmt(Math.abs(v))})`:`$${fmt(v)}`;return`<span class="${cls}" onclick="${onclick}">${disp}</span>`;};
 const fmtD=s=>{if(!s)return'—';const p=String(s).split('-');return p.length===3?`${p[1]}/${p[2]}/${p[0]}`:s;};
 const fmtFreq=v=>{const map={'2016':'Annual','168':'Monthly','40':'Weekly','8':'Daily','1':'Hourly'};if(v===undefined||v===null||v==='')return'';return map[String(v)]||String(v);};
-const toast=m=>{const t=$('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2400);};
+let _toastTimer=null;
+const toast=(m,ms=2400)=>{const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(_toastTimer);_toastTimer=setTimeout(()=>t.style.display='none',ms);};
 const parseN=s=>{if(!s&&s!==0)return 0;const str=String(s).replace(/\$|,|\s/g,'').trim();if(str.startsWith('(')&&str.endsWith(')'))return-parseFloat(str.slice(1,-1))||0;return parseFloat(str)||0;};
 
 function goalChip(v,g1,g2,g3){
@@ -763,18 +798,40 @@ async function loadData(force=false){
   if(S.loading)return;if(S.loaded&&!force)return;S.loading=true;
   $('dash-error').innerHTML='';
   $('dstat-total').innerHTML='<div class="loading"><div class="spinner"></div>Loading…</div>';
+  const t0=performance.now();
+  const fresh=force||S.needFresh;S.needFresh=false;   // forced reloads (Refresh button, right after a save/approval) skip the cache
   try{
-    const[plRes,tdcRes]=await Promise.all([apiFetch({action:'getPlacements'}),apiFetch({action:'getTDC'})]);
+    let plRes,tdcRes,rolesRes=null,timing=null,boot=null,cacheMeta=null;
+    // ONE call for Placements + TDC + Roles. If the backend hasn't been updated yet, fall back to the old two calls.
+    boot=await apiFetch(fresh?{action:'getBootstrap',nocache:'1'}:{action:'getBootstrap'});
+    if(boot&&!boot.error&&boot.placements&&boot.tdc){
+      plRes=boot.placements;tdcRes=boot.tdc;rolesRes=boot.roles||null;timing=boot.timing||null;cacheMeta=boot.cache||null;
+    }else if(boot&&boot.error&&/Unknown action/i.test(boot.error)){
+      [plRes,tdcRes]=await Promise.all([apiFetch({action:'getPlacements'}),apiFetch({action:'getTDC'})]);
+    }else{
+      throw new Error('Data: '+((boot&&boot.error)||'empty response'));
+    }
     if(plRes.error)throw new Error('Placements: '+plRes.error);
     if(tdcRes.error)throw new Error('TDC: '+tdcRes.error);
     S.placements=plRes.rows||[];S.tdc=tdcRes.rows||[];
     S.people.bdm=[...new Set(S.placements.map(p=>p['BDM']||'').filter(Boolean))].sort();
     S.people.rec=[...new Set(S.placements.map(p=>p['Recruiter']||'').filter(Boolean))].sort();
     S.people.adm=[...new Set(S.placements.map(p=>p['Admin']||'').filter(Boolean))].sort();
+    applyRolesFromSheet(rolesRes);
     S.loaded=true;applyRoleUI();
-    toast(`✓ Loaded ${S.placements.length} placements, ${S.tdc.length} TDC rows`);
+    S.dataAsOf=(boot&&boot.generatedAt)||new Date().toISOString();updateAsOfLabel();
+    const secs=((performance.now()-t0)/1000).toFixed(1);
+    const fromCache=!!(cacheMeta&&cacheMeta.source==='kv');
+    let detail='';
+    if(timing&&!fromCache){
+      const f=ms=>(ms/1000).toFixed(1)+'s';
+      detail=` · server ${f(timing.totalMs)} (open ${f(timing.openMs)}, placements ${f(timing.placementsMs)} [read ${f(timing.placementsReadMs)} + build ${f(timing.placementsBuildMs)}], tdc ${f(timing.tdcMs)}, roles ${f(timing.rolesMs)}) · sheet ${timing.placementsSheetRows} rows × ${timing.placementsSheetCols} cols`;
+    }
+    console.log(`AWM load: ${secs}s total`+(fromCache?` · from cache (${cacheMeta.ageSec}s old${cacheMeta.stale?', Apps Script unavailable — showing last good copy':''})`:detail));
+    const note=fromCache?` (cached, ${cacheMeta.ageSec<90?cacheMeta.ageSec+'s':Math.round(cacheMeta.ageSec/60)+' min'} old${cacheMeta.stale?' — Apps Script unavailable':''})`:(timing?` (server ${(timing.totalMs/1000).toFixed(1)}s)`:'');
+    toast(`✓ Loaded ${S.placements.length} placements, ${S.tdc.length} TDC rows in ${secs}s`+note,6000);
     renderDash();renderFXTable();
-  }catch(err){$('dash-error').innerHTML=`<div class="error-banner">⚠ ${err.message}</div>`;$('dstat-total').innerHTML='';console.error(err);}
+  }catch(err){S.needFresh=S.needFresh||fresh;$('dash-error').innerHTML=`<div class="error-banner">⚠ ${err.message}</div>`;$('dstat-total').innerHTML='';console.error(err);}
   finally{S.loading=false;}
 }
 
@@ -1254,7 +1311,7 @@ async function actOnRequest(requestId,type){
     const res=await apiPost({action:'approvePlacementRequest',requestId});
     if(res.error){toast('Error: '+res.error);return;}
     toast('✓ '+(res.message||'Approved'));
-    S.loaded=false;
+    S.loaded=false;S.needFresh=true;   // next data load must bypass the cache so the new/updated placement shows up
   }
   await loadRequests();renderRequests();
 }
@@ -1512,17 +1569,23 @@ function downloadCRCsv(){
   const a=document.createElement('a');a.href=url;a.download=`AWM_Custom_Report_${dStr(new Date())}.csv`;document.body.appendChild(a);a.click();a.remove();
   URL.revokeObjectURL(url);
 }
-function downloadCRXlsx(){
+async function downloadCRXlsx(){
   const data=crExportRows();if(!data){toast('Generate the report first');return;}
-  if(typeof XLSX==='undefined'){toast('Excel export library failed to load — check your internet connection and reload');return;}
+  if(typeof XLSX==='undefined'){
+    try{toast('Preparing Excel export…');await loadScriptOnce(LIB_URLS.xlsx);}
+    catch(e){toast('Excel export library failed to load — check your internet connection and try again',5000);return;}
+  }
   const ws=XLSX.utils.aoa_to_sheet(data);
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,ws,'AWM Report');
   XLSX.writeFile(wb,`AWM_Custom_Report_${dStr(new Date())}.xlsx`);
 }
-function downloadCRPdf(){
+async function downloadCRPdf(){
   if(!S.customResult){toast('Generate the report first');return;}
-  if(typeof window.jspdf==='undefined'){toast('PDF export library failed to load — check your internet connection and reload');return;}
+  if(typeof window.jspdf==='undefined'){
+    try{toast('Preparing PDF export…');await loadScriptOnce(LIB_URLS.jspdf);}
+    catch(e){toast('PDF export library failed to load — check your internet connection and try again',5000);return;}
+  }
   const{jsPDF}=window.jspdf;
   const doc=new jsPDF({orientation:'landscape'});
   const data=crExportRows();const header=data[0],body=data.slice(1);
