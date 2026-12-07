@@ -186,6 +186,7 @@ tfoot td{background:var(--tfoot-bg);font-weight:600}
 .wag-table td.day-inactive{color:#ccc;background:#fafaf8}
 .wag-table td.avg-cell{text-align:right;font-weight:700;color:var(--text);border-left:2px solid var(--border)}
 .wag-table td.avg-neg{color:var(--danger)}
+.split-tag{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;font-size:10px;font-weight:600;background:#f1efea;color:var(--muted);vertical-align:middle;white-space:nowrap}
 .wag-days-chip{display:inline-block;font-size:10px;padding:1px 5px;border-radius:3px;background:#f1efea;color:var(--muted);margin-left:4px;font-weight:600}
 .wag-days-partial{background:#fef0e7;color:#9a4a00}
 .color-swatch{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;margin-right:4px}
@@ -329,7 +330,7 @@ function countdownParts(diffMs){
     </div>
   </div>
   <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
-    <input id="plq" placeholder="🔍 Search name, client, role…" oninput="renderPL()" onkeydown="if(event.key==='Enter')renderPL()" style="max-width:300px">
+    <input id="plq" placeholder="🔍 Search name, client, role…" oninput="renderPLSoon()" onkeydown="if(event.key==='Enter'){clearTimeout(window._plT);renderPL();}" style="max-width:300px">
     <button class="btn btn-secondary btn-sm" onclick="renderPL()">Search</button>
     <button class="btn btn-secondary btn-sm" onclick="clearPLFilters()">✕ Clear</button>
   </div>
@@ -561,6 +562,7 @@ function countdownParts(diffMs){
   </div>
   <div class="form-row">
     <div><label>BDM *</label><select id="fbd"></select></div>
+    <div><label>BDM 2 <span style="font-weight:400;color:var(--muted)">(optional — shares 50/50)</span></label><select id="fbd2"><option value="">— none —</option></select></div>
     <div><label>Recruiter *</label><select id="fre"></select></div>
     <div><label>Admin</label><select id="fad"><option value="">— none —</option></select></div>
   </div>
@@ -835,8 +837,22 @@ async function fetchLiveRates(){
   }
 }
 
-async function loadData(force=false){
-  if(S.loading)return;if(S.loaded&&!force)return;S.loading=true;
+// Public entry point. Always returns a promise that settles when the data is really ready.
+// If a load is already running, callers wait for THAT load (previously they got an instantly-resolved
+// promise, which made renderPL() re-call itself in an endless loop that froze the page).
+function loadData(force=false){
+  if(S.loadPromise){
+    if(!force)return S.loadPromise;
+    // forced refresh requested mid-load: run ONE fresh load right after it (extra clicks share that same reload)
+    if(!S.forceNext)S.forceNext=S.loadPromise.catch(()=>{}).then(()=>{S.forceNext=null;return loadData(true);});
+    return S.forceNext;
+  }
+  if(S.loaded&&!force)return Promise.resolve();
+  S.loadPromise=_loadData(force).finally(()=>{S.loadPromise=null;});
+  return S.loadPromise;
+}
+async function _loadData(force=false){
+  S.loading=true;
   $('dash-error').innerHTML='';
   $('dstat-total').innerHTML='<div class="loading"><div class="spinner"></div>Loading…</div>';
   const t0=performance.now();
@@ -855,7 +871,7 @@ async function loadData(force=false){
     if(plRes.error)throw new Error('Placements: '+plRes.error);
     if(tdcRes.error)throw new Error('TDC: '+tdcRes.error);
     S.placements=plRes.rows||[];S.tdc=tdcRes.rows||[];
-    S.people.bdm=[...new Set(S.placements.map(p=>p['BDM']||'').filter(Boolean))].sort();
+    S.people.bdm=[...new Set(S.placements.flatMap(p=>[p['BDM']||'',p['BDM 2']||'']).filter(Boolean))].sort();
     S.people.rec=[...new Set(S.placements.map(p=>p['Recruiter']||'').filter(Boolean))].sort();
     S.people.adm=[...new Set(S.placements.map(p=>p['Admin']||'').filter(Boolean))].sort();
     applyRolesFromSheet(rolesRes);
@@ -878,6 +894,14 @@ async function loadData(force=false){
 
 // ── DRILL-DOWN STORE ──────────────────────────────────────────────────────────
 const DDStore={};
+// ── SPLIT PLACEMENTS (optional 'BDM 2') ───────────────────────────────────────
+// A placement with a second BDM is shared 50/50: each BDM gets half the AWM and counts as half a placement.
+// Recruiter, Admin, client tables and company totals are never affected (the placement is still counted once).
+function bdmSecond(p){const b1=p['BDM']||'',b2=String(p['BDM 2']||'').trim();return(b2&&b2!==b1)?b2:'';}
+function bdmCredits(p){const b1=p['BDM']||'Unknown',b2=bdmSecond(p);return b2?[[b1,0.5],[b2,0.5]]:[[b1,1]];}
+function bdmShare(p,name){const c=bdmCredits(p).find(x=>x[0]===name);return c?c[1]:1;}
+function bdmLabel(p){const b2=bdmSecond(p);return b2?`${p['BDM']||''} / ${b2}`:(p['BDM']||'');}
+function splitTag(){return'<span class="split-tag" title="Shared 50/50 between two BDMs">50/50</span>';}
 function storeDDKey(key,name,type,ps){DDStore[key]={name,type,ps};return key;}
 function openDDByKey(key,week,year){const m=DDStore[key];if(m)openDD(m.name,m.type,m.ps,week,year);}
 
@@ -892,7 +916,7 @@ function computeWeek(year,week){
     const{margin:m}=calcMargin(p,tdcRow);const contrib=(m*activeDays)/5;total+=contrib;
     const adj=isAdj(p);
     if(adj){adjCnt++;}else{cnt++;if(isPerm(p)){permTotal+=contrib;permCnt++;}else if(isPassthru(p)){passthruTotal+=contrib;passthruCnt++;}else{contractTotal+=contrib;contractCnt++;}}
-    const bdm=p['BDM']||'Unknown';if(!byBDM[bdm])byBDM[bdm]={awm:0,n:0,ps:[]};byBDM[bdm].awm+=contrib;if(!adj)byBDM[bdm].n++;byBDM[bdm].ps.push(p);
+    bdmCredits(p).forEach(([bdm,sh])=>{if(!byBDM[bdm])byBDM[bdm]={awm:0,n:0,ps:[]};byBDM[bdm].awm+=contrib*sh;if(!adj)byBDM[bdm].n+=sh;byBDM[bdm].ps.push(p);});
     const rec=p['Recruiter']||'Unknown';if(!byRec[rec])byRec[rec]={awm:0,n:0,ps:[]};byRec[rec].awm+=contrib;if(!adj)byRec[rec].n++;byRec[rec].ps.push(p);
     const cl=p['Direct client']||p['Direct Client']||'Unknown';if(!byClient[cl])byClient[cl]={awm:0,n:0,ps:[]};byClient[cl].awm+=contrib;if(!adj)byClient[cl].n++;byClient[cl].ps.push(p);
     const adm=p['Admin']||'';if(adm){if(!byAdmin[adm])byAdmin[adm]={awm:0,n:0,ps:[]};byAdmin[adm].awm+=contrib;if(!adj)byAdmin[adm].n++;byAdmin[adm].ps.push(p);}
@@ -963,9 +987,9 @@ function openDD(name,type,placements,week,year){
   let total=0;
   const rows=placements.map((p,i)=>{
     const activeDays=workdays.filter(d=>isActiveOn(p,d)).length;if(activeDays===0)return'';
-    const{margin:m,costUSD:c,rateUSD:r}=calcMargin(p,tdcRow);const contrib=(m*activeDays)/5;total+=contrib;
+    const{margin:m,costUSD:c,rateUSD:r}=calcMargin(p,tdcRow);const sh=type==='Sales'?bdmShare(p,name):1;const contrib=(m*activeDays)/5*sh;total+=contrib;
     const partial=activeDays<5;
-    return`<tr class="${isAdj(p)?'adj-row':''}"><td>${i+1}</td><td><strong>${p['Consultant Name']||''}</strong></td><td style="color:var(--muted);font-size:12px">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||''}</td><td>${typeBadge(p['Type']||'')}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(c)}</td><td style="color:var(--muted)">$${fmt(r)}</td><td><span class="wag-days-chip${partial?' wag-days-partial':''}">${activeDays}/5</span></td><td>${fmtAWM(contrib)}</td></tr>`;
+    return`<tr class="${isAdj(p)?'adj-row':''}"><td>${i+1}</td><td><strong>${p['Consultant Name']||''}</strong>${sh<1?splitTag():''}</td><td style="color:var(--muted);font-size:12px">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||''}</td><td>${typeBadge(p['Type']||'')}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(c)}</td><td style="color:var(--muted)">$${fmt(r)}</td><td><span class="wag-days-chip${partial?' wag-days-partial':''}">${activeDays}/5</span></td><td>${fmtAWM(contrib)}</td></tr>`;
   }).filter(Boolean).join('');
   $('ddbody').innerHTML=rows+`<tr style="border-top:2px solid var(--border)"><td colspan="11" style="font-weight:600;text-align:right">Weekly Average Total</td><td>${fmtAWM(total)}</td></tr>`;
   $('dd').classList.add('open');
@@ -990,7 +1014,7 @@ function openWAG(){
     const dayCells=workdays.map((d,di)=>{const on=isActiveOn(p,d);if(on)dailyTotals[di]+=m;return on?`<td class="day-cell day-active">$${fmt(m)}</td>`:`<td class="day-cell day-inactive">—</td>`;}).join('');
     grandTotal+=contrib;const partial=activeDays<5;
     const avgCell=contrib<0?`<td class="day-cell avg-cell avg-neg">($${fmt(Math.abs(contrib))})<span class="wag-days-chip${partial?' wag-days-partial':''}" style="margin-left:4px">${activeDays}/5</span></td>`:`<td class="day-cell avg-cell">$${fmt(contrib)}<span class="wag-days-chip${partial?' wag-days-partial':''}" style="margin-left:4px">${activeDays}/5</span></td>`;
-    return`<tr class="${isAdj(p)?'adj-row':''}"><td style="font-size:12px;color:var(--muted)">${p['Num']||''}</td><td><strong style="font-size:13px">${p['Consultant Name']||''}</strong><br><span style="font-size:11px;color:var(--muted)">${p['Role']||''}</span></td><td style="font-size:12px">${p['Direct client']||p['Direct Client']||''}</td><td style="font-size:12px;color:var(--muted)">${p['BDM']||''}</td><td style="font-size:12px;color:var(--muted)">${p['Recruiter']||''}</td>${dayCells}${avgCell}</tr>`;
+    return`<tr class="${isAdj(p)?'adj-row':''}"><td style="font-size:12px;color:var(--muted)">${p['Num']||''}</td><td><strong style="font-size:13px">${p['Consultant Name']||''}</strong><br><span style="font-size:11px;color:var(--muted)">${p['Role']||''}</span></td><td style="font-size:12px">${p['Direct client']||p['Direct Client']||''}</td><td style="font-size:12px;color:var(--muted)">${bdmLabel(p)}</td><td style="font-size:12px;color:var(--muted)">${p['Recruiter']||''}</td>${dayCells}${avgCell}</tr>`;
   }).join('');
   $('wag-body').innerHTML=rows||`<tr><td colspan="11" style="text-align:center;color:var(--muted);padding:32px">No active placements this week</td></tr>`;
   $('wag-foot').innerHTML=`<tr style="background:#f9f9f7"><td colspan="5" style="padding:8px 10px;font-weight:700;font-size:13px;border-top:2px solid var(--border)">Daily Total</td>${dailyTotals.map(t=>`<td class="day-cell" style="font-weight:700;text-align:right;border-top:2px solid var(--border)">$${fmt(t)}</td>`).join('')}<td class="day-cell avg-cell" style="font-weight:700;font-size:14px;border-top:2px solid var(--border)">$${fmt(grandTotal)}</td></tr>`;
@@ -1024,17 +1048,19 @@ function plPassesDateFilter(p){
   if(mode==='week'){const y=$('pldfy').value,w=$('pldfw').value;if(!y&&!w)return true;if(!y||!w)return true;const sun=weekStart(+y,+w);const wMon=dStr(addDays(sun,1)),wFri=dStr(addDays(sun,5));if(pStart>wFri)return false;if(pEnd&&pEnd<wMon)return false;return true;}
   else{const r1=$('pldfr1').value,r2=$('pldfr2').value;if(!r1&&!r2)return true;if(r1&&pEnd&&pEnd<r1)return false;if(r2&&pStart>r2)return false;return true;}
 }
+
+function renderPLSoon(){clearTimeout(window._plT);window._plT=setTimeout(renderPL,250);}   // wait for a pause in typing instead of re-rendering every keystroke
 function renderPL(){
-  if(!S.loaded){loadData().then(()=>{fillPLFilters();renderPL();});return;}
+  if(!S.loaded){loadData().then(()=>{if(S.loaded){fillPLFilters();renderPL();}});return;}
   const q=($('plq').value||'').toLowerCase();
   const sf=$('plst').value,bf=$('plbd').value,rf=$('plrc').value,tf=$('plty').value;
   const today=dStr(new Date());const tdcRow=getTDCRow(+$('dy').value,+$('dw').value)||getLatestTDCRow();
   const list=S.placements.filter(p=>{
     const name=p['Consultant Name']||'',dc=p['Direct client']||p['Direct Client']||'';
-    const ec=p['End client']||p['End Client']||'',bdm=p['BDM']||'',rec=p['Recruiter']||'';
+    const ec=p['End client']||p['End Client']||'',bdm=p['BDM']||'',bdm2=bdmSecond(p),rec=p['Recruiter']||'';
     const role=p['Role']||'',chain=p['Chain of contracting companies']||'';
-    if(q&&![name,dc,ec,bdm,rec,role,chain].some(f=>String(f).toLowerCase().includes(q)))return false;
-    if(bf&&bdm!==bf)return false;if(rf&&rec!==rf)return false;
+    if(q&&![name,dc,ec,bdm,bdm2,rec,role,chain].some(f=>String(f).toLowerCase().includes(q)))return false;
+    if(bf&&bdm!==bf&&bdm2!==bf)return false;   // a shared placement belongs to BOTH BDMs' listsif(rf&&rec!==rf)return false;
     if(tf&&(p['Type']||'')!==tf)return false;
     const end=p['End date']||p['End']||'';const active=!end||end>=today;
     if(sf==='active'&&!active)return false;if(sf==='ended'&&active)return false;
@@ -1045,7 +1071,7 @@ function renderPL(){
     const{margin:m,costUSD:c,rateUSD:r}=calcMargin(p,tdcRow);totalMargin+=m;totalCost+=c;totalRate+=r;
     const canCreate=canDirectAddEdit()||canRequest();
     const dupBtn=canCreate?` <button class="btn btn-secondary btn-sm" onclick="duplicatePL('${p['Num']}')">Duplicate</button>`:'';
-    return`<tr class="${isAdj(p)?'adj-row':''}"><td>${p['Num']||''}</td><td><strong>${p['Consultant Name']||''}</strong></td><td style="color:var(--muted);font-size:12px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||'—'}</td><td>${p['End client']||p['End Client']||'—'}</td><td>${p['BDM']||''}</td><td>${p['Recruiter']||''}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(c)}</td><td style="color:var(--muted)">$${fmt(r)}</td><td>${fmtAWM(m)}</td><td>${typeBadge(p['Type']||'')}</td><td class="notes-cell" title="${(p['Chain of contracting companies']||'').replace(/"/g,'')}">${p['Chain of contracting companies']||'—'}</td><td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="viewPL('${p['Num']}')">View</button> ${canDirectAddEdit()?`<button class="btn btn-secondary btn-sm" onclick="editPL('${p['Num']}')">Edit</button><button class="btn btn-danger btn-sm" onclick="delPL('${p['Num']}')">Del</button>`:(S.role==='admin'?`<button class="btn btn-secondary btn-sm" onclick="openEditRequestPL('${p['Num']}')">Request Edit</button><button class="btn btn-danger btn-sm" onclick="delPL('${p['Num']}')">Del</button>`:(canRequest()?`<button class="btn btn-secondary btn-sm" onclick="openEditRequestPL('${p['Num']}')">Request Edit</button>`:''))}${dupBtn}</td></tr>`;
+    return`<tr class="${isAdj(p)?'adj-row':''}"><td>${p['Num']||''}</td><td><strong>${p['Consultant Name']||''}</strong></td><td style="color:var(--muted);font-size:12px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||'—'}</td><td>${p['End client']||p['End Client']||'—'}</td><td>${bdmLabel(p)}${bdmSecond(p)?splitTag():''}</td><td>${p['Recruiter']||''}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(c)}</td><td style="color:var(--muted)">$${fmt(r)}</td><td>${fmtAWM(m)}</td><td>${typeBadge(p['Type']||'')}</td><td class="notes-cell" title="${(p['Chain of contracting companies']||'').replace(/"/g,'')}">${p['Chain of contracting companies']||'—'}</td><td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="viewPL('${p['Num']}')">View</button> ${canDirectAddEdit()?`<button class="btn btn-secondary btn-sm" onclick="editPL('${p['Num']}')">Edit</button><button class="btn btn-danger btn-sm" onclick="delPL('${p['Num']}')">Del</button>`:(S.role==='admin'?`<button class="btn btn-secondary btn-sm" onclick="openEditRequestPL('${p['Num']}')">Request Edit</button><button class="btn btn-danger btn-sm" onclick="delPL('${p['Num']}')">Del</button>`:(canRequest()?`<button class="btn btn-secondary btn-sm" onclick="openEditRequestPL('${p['Num']}')">Request Edit</button>`:''))}${dupBtn}</td></tr>`;
   }).join('')||'<tr><td colspan="15" style="text-align:center;color:var(--muted);padding:24px">No placements found</td></tr>';
   $('tbpl').innerHTML=rows+`<tr style="background:#f9f9f7;border-top:2px solid var(--border)"><td colspan="10" style="text-align:right;font-weight:600;color:var(--muted);font-size:12px">${list.length} placement${list.length!==1?'s':''} shown</td><td style="color:var(--muted);font-weight:600">$${fmt(totalCost)}</td><td style="color:var(--muted);font-weight:600">$${fmt(totalRate)}</td><td style="font-weight:700">${totalMargin<0?`<span class="awm-neg">($${fmt(Math.abs(totalMargin))})</span>`:`$${fmt(totalMargin)}`}</td><td colspan="3"></td></tr>`;
 }
@@ -1089,8 +1115,9 @@ function openPL(existing,requestMode,editRequestNum,isDuplicate){
   saveBtn.textContent=S.requestMode?'Submit for Approval':'Save to Google Sheet';
   saveBtn.onclick=S.requestMode?submitPL:savePL;
   $('calc-preview').classList.remove('visible');
-  const bd=$('fbd'),re=$('fre'),ad=$('fad');
+  const bd=$('fbd'),bd2=$('fbd2'),re=$('fre'),ad=$('fad');
   bd.innerHTML=S.people.bdm.map(n=>`<option>${n}</option>`).join('');
+  bd2.innerHTML='<option value="">— none —</option>'+S.people.bdm.map(n=>`<option>${n}</option>`).join('');
   re.innerHTML=S.people.rec.map(n=>`<option>${n}</option>`).join('');
   ad.innerHTML='<option value="">— none —</option>'+S.people.adm.map(n=>`<option>${n}</option>`).join('');
   if(existing){
@@ -1098,7 +1125,7 @@ function openPL(existing,requestMode,editRequestNum,isDuplicate){
     $('fn').value=existing['Consultant Name']||'';$('fr').value=existing['Role']||'';
     $('fdc').value=existing['Direct client']||existing['Direct Client']||'';$('fec').value=existing['End client']||existing['End Client']||'';
     setCountryVal('fcdc','fcdc-other',existing['Country - Direct client']||'USA');setCountryVal('fcec','fcec-other',existing['Country - End client']||'USA');
-    bd.value=existing['BDM']||'';re.value=existing['Recruiter']||'';ad.value=existing['Admin']||'';
+    bd.value=existing['BDM']||'';bd2.value=existing['BDM 2']||'';re.value=existing['Recruiter']||'';ad.value=existing['Admin']||'';
     $('fsd').value=existing['Start date']||existing['Start']||'';$('fed').value=existing['End date']||existing['End']||'';calcLength();
     $('fosd').value=S.osdMode==='auto'?$('fsd').value:(existing['Original Start Date']||existing['Start date']||existing['Start']||'');
     $('fP').value=existing['Cost in local currency']||'';$('fQ').value=existing['Currency of Cost']||'';$('fS').value=existing['Frequency Cost']||'';
@@ -1150,9 +1177,10 @@ async function delPL(id){
 }
 async function savePL(){
   const name=$('fn').value.trim(),role=$('fr').value.trim(),dc=$('fdc').value.trim();
-  const bdm=$('fbd').value,rec=$('fre').value,start=$('fsd').value;
+  const bdm=$('fbd').value,bdm2=$('fbd2').value,rec=$('fre').value,start=$('fsd').value;
   if(!name||!role||!dc||!bdm||!rec||!start){alert('Fill all required fields (*)');return;}
-  const data={...(S.editing?{'Num':S.editing}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
+  if(bdm2&&bdm2===bdm){alert('BDM 2 must be a different person than BDM. Leave BDM 2 as "— none —" if the placement is not shared.');return;}
+  const data={...(S.editing?{'Num':S.editing}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'BDM 2':bdm2,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
   toast(S.editing?'Updating…':'Saving…');
   const res=await apiPost({action:S.editing?'updatePlacement':'addPlacement',data});
   if(res.error){toast('Error: '+res.error);return;}
@@ -1162,9 +1190,10 @@ async function savePL(){
 
 async function submitPL(){
   const name=$('fn').value.trim(),role=$('fr').value.trim(),dc=$('fdc').value.trim();
-  const bdm=$('fbd').value,rec=$('fre').value,start=$('fsd').value;
+  const bdm=$('fbd').value,bdm2=$('fbd2').value,rec=$('fre').value,start=$('fsd').value;
   if(!name||!role||!dc||!bdm||!rec||!start){alert('Fill all required fields (*)');return;}
-  const data={...(S.editRequestNum?{'Num':S.editRequestNum}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
+  if(bdm2&&bdm2===bdm){alert('BDM 2 must be a different person than BDM. Leave BDM 2 as "— none —" if the placement is not shared.');return;}
+  const data={...(S.editRequestNum?{'Num':S.editRequestNum}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'BDM 2':bdm2,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
   const isEditReq=!!S.editRequestNum;
   toast(isEditReq?'Submitting edit for approval…':'Submitting for approval…');
   const res=await apiPost({action:'submitPlacementRequest',data,amendsRequestId:S.resubmitOf||'',requestType:isEditReq?'edit':'add'});
@@ -1198,7 +1227,7 @@ function viewPL(num){
     <div class="form-row">${reqDetailRow('Type',p['Type'])}${reqDetailRow('# Placed',p['Place'])}${reqDetailRow('Consultant',p['Consultant Name'])}</div>
     <div class="form-row">${reqDetailRow('Role',p['Role'])}${reqDetailRow('Direct client',p['Direct client']||p['Direct Client'])}${reqDetailRow('End client',p['End client']||p['End Client'])}</div>
     <div class="form-row">${reqDetailRow('Country (direct)',p['Country - Direct client'])}${reqDetailRow('Country (end)',p['Country - End client'])}</div>
-    <div class="form-row">${reqDetailRow('BDM',p['BDM'])}${reqDetailRow('Recruiter',p['Recruiter'])}${reqDetailRow('Admin',p['Admin'])}</div>
+    <div class="form-row">${reqDetailRow('BDM',p['BDM'])}${bdmSecond(p)?reqDetailRow('BDM 2 (50/50 split)',p['BDM 2']):''}${reqDetailRow('Recruiter',p['Recruiter'])}${reqDetailRow('Admin',p['Admin'])}</div>
     <div class="form-row">${reqDetailRow('Start date',fmtD(p['Start date']||p['Start']))}${reqDetailRow('End date',fmtD(p['End date']||p['End']))}${reqDetailRow('Length (months)',p['Length in months'])}</div>
     <div class="form-row">${reqDetailRow('Original Start Date',fmtD(p['Original Start Date']))}</div>
     <div class="sec-lbl sec-lbl-cost">Cost</div>
@@ -1274,7 +1303,7 @@ function openReqReview(requestId,mode){
     <div class="form-row">${field('Type','Type')}${field('# Placed','Place')}${field('Consultant','Consultant Name')}</div>
     <div class="form-row">${field('Role','Role')}${field('Direct client','Direct client')}${field('End client','End client')}</div>
     <div class="form-row">${field('Country (direct)','Country - Direct client')}${field('Country (end)','Country - End client')}</div>
-    <div class="form-row">${field('BDM','BDM')}${field('Recruiter','Recruiter')}${field('Admin','Admin')}</div>
+    <div class="form-row">${field('BDM','BDM')}${field('BDM 2 (50/50 split)','BDM 2')}${field('Recruiter','Recruiter')}${field('Admin','Admin')}</div>
     <div class="form-row">${field('Start date','Start date',fmtD)}${field('End date','End date',fmtD)}${field('Length (months)','Length in months')}</div>
     <div class="form-row">${field('Original Start Date','Original Start Date',fmtD)}</div>
     <div class="sec-lbl sec-lbl-cost">Cost</div>
@@ -1424,14 +1453,14 @@ function computeReport(fromStr,toStr){
   Object.values(placeAcc).forEach(({p,totalActiveDays,contrib})=>{
     if(totalActiveDays===0)return;total+=contrib;const adj=isAdj(p);
     if(adj){adjCnt++;}else{cnt++;if(isPerm(p)){permTotal+=contrib;permCnt++;}else if(isPassthru(p)){passthruTotal+=contrib;passthruCnt++;}else{contractTotal+=contrib;contractCnt++;}}
-    const bdm=p['BDM']||'Unknown';if(!byBDM[bdm])byBDM[bdm]={awm:0,n:0,ps:[]};byBDM[bdm].awm+=contrib;if(!adj)byBDM[bdm].n++;if(!byBDM[bdm].ps.find(x=>(x['Num']||x['Consultant Name'])===(p['Num']||p['Consultant Name'])))byBDM[bdm].ps.push(p);
+    bdmCredits(p).forEach(([bdm,sh])=>{if(!byBDM[bdm])byBDM[bdm]={awm:0,n:0,ps:[]};byBDM[bdm].awm+=contrib*sh;if(!adj)byBDM[bdm].n+=sh;if(!byBDM[bdm].ps.find(x=>(x['Num']||x['Consultant Name'])===(p['Num']||p['Consultant Name'])))byBDM[bdm].ps.push(p);});
     const rec=p['Recruiter']||'Unknown';if(!byRec[rec])byRec[rec]={awm:0,n:0,ps:[]};byRec[rec].awm+=contrib;if(!adj)byRec[rec].n++;if(!byRec[rec].ps.find(x=>(x['Num']||x['Consultant Name'])===(p['Num']||p['Consultant Name'])))byRec[rec].ps.push(p);
     const cl=p['Direct client']||p['Direct Client']||'Unknown';if(!byClient[cl])byClient[cl]={awm:0,n:0,ps:[]};byClient[cl].awm+=contrib;if(!adj)byClient[cl].n++;if(!byClient[cl].ps.find(x=>(x['Num']||x['Consultant Name'])===(p['Num']||p['Consultant Name'])))byClient[cl].ps.push(p);
   });
   return{total,cnt,adjCnt,byBDM,byRec,byClient,totalWorkdays,placeAcc,contractTotal,contractCnt,passthruTotal,passthruCnt,permTotal,permCnt,missingTdcWeeks};
 }
 function renderReport(){
-  if(!S.loaded){loadData().then(renderReport);return;}
+  if(!S.loaded){loadData().then(()=>{if(S.loaded)renderReport();});return;}
   fillCREmpSelect();renderCRWeeksList();renderCREmpList();
   const fromStr=$('rpt-from').value,toStr=$('rpt-to').value;
   $('rpt-error').innerHTML='';
@@ -1471,9 +1500,9 @@ function openRptDD(key){
   $('rpt-dd-name').textContent=name;const fmtDS=s=>{const p=s.split('-');return`${p[1]}/${p[2]}/${p[0]}`;};
   $('rpt-dd-sub').textContent=`${type} · ${fmtDS(fromStr)} – ${fmtDS(toStr)} · ${totalWorkdays} workdays`;
   const placeAcc={};
-  Object.values(weekMap).forEach(({tdcRow,days})=>{ps.forEach(p=>{const activeDaysHere=days.filter(d=>isActiveOn(p,d));if(activeDaysHere.length===0)return;const{margin:m,costUSD:c,rateUSD:r}=calcMargin(p,tdcRow);const contrib=(m*activeDaysHere.length)/totalWorkdays;const num=String(p['Num']||p['Consultant Name']||'');if(!placeAcc[num])placeAcc[num]={p,totalActiveDays:0,contrib:0,costUSD:c,rateUSD:r};placeAcc[num].totalActiveDays+=activeDaysHere.length;placeAcc[num].contrib+=contrib;});});
+  Object.values(weekMap).forEach(({tdcRow,days})=>{ps.forEach(p=>{const activeDaysHere=days.filter(d=>isActiveOn(p,d));if(activeDaysHere.length===0)return;const{margin:m,costUSD:c,rateUSD:r}=calcMargin(p,tdcRow);const sh=type==='Sales'?bdmShare(p,name):1;const contrib=(m*activeDaysHere.length)/totalWorkdays*sh;const num=String(p['Num']||p['Consultant Name']||'');if(!placeAcc[num])placeAcc[num]={p,totalActiveDays:0,contrib:0,costUSD:c,rateUSD:r,sh};placeAcc[num].totalActiveDays+=activeDaysHere.length;placeAcc[num].contrib+=contrib;});});
   let grandTotal=0;
-  const rows=Object.values(placeAcc).filter(({totalActiveDays})=>totalActiveDays>0).sort((a,b)=>b.contrib-a.contrib).map(({p,totalActiveDays,contrib,costUSD,rateUSD},i)=>{grandTotal+=contrib;const partial=totalActiveDays<totalWorkdays;return`<tr class="${isAdj(p)?'adj-row':''}"><td>${i+1}</td><td><strong>${p['Consultant Name']||''}</strong></td><td style="color:var(--muted);font-size:12px">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||''}</td><td>${typeBadge(p['Type']||'')}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(costUSD)}</td><td style="color:var(--muted)">$${fmt(rateUSD)}</td><td><span class="wag-days-chip${partial?' wag-days-partial':''}">${totalActiveDays}/${totalWorkdays}</span></td><td>${fmtAWM(contrib)}</td></tr>`;}).join('');
+  const rows=Object.values(placeAcc).filter(({totalActiveDays})=>totalActiveDays>0).sort((a,b)=>b.contrib-a.contrib).map(({p,totalActiveDays,contrib,costUSD,rateUSD,sh},i)=>{grandTotal+=contrib;const partial=totalActiveDays<totalWorkdays;return`<tr class="${isAdj(p)?'adj-row':''}"><td>${i+1}</td><td><strong>${p['Consultant Name']||''}</strong>${sh<1?splitTag():''}</td><td style="color:var(--muted);font-size:12px">${p['Role']||''}</td><td>${p['Direct client']||p['Direct Client']||''}</td><td>${typeBadge(p['Type']||'')}</td><td>${fmtD(p['Start date']||p['Start']||'')}</td><td style="color:var(--muted)">${fmtD(p['Original Start Date']||'')}</td><td>${fmtD(p['End date']||p['End']||'')}</td><td style="color:var(--muted)">$${fmt(costUSD)}</td><td style="color:var(--muted)">$${fmt(rateUSD)}</td><td><span class="wag-days-chip${partial?' wag-days-partial':''}">${totalActiveDays}/${totalWorkdays}</span></td><td>${fmtAWM(contrib)}</td></tr>`;}).join('');
   $('rpt-ddbody').innerHTML=rows+`<tr style="border-top:2px solid var(--border)"><td colspan="11" style="font-weight:600;text-align:right">Period Average Total</td><td>${fmtAWM(grandTotal)}</td></tr>`;
   $('rpt-dd').classList.add('open');
 }
@@ -1530,7 +1559,7 @@ function clearAllCREmp(){S.customEmployees=[];renderCREmpList();}
 function computeCustomReport(weeks,employees){
   const sortedWeeks=[...weeks].sort((a,b)=>a.year!==b.year?a.year-b.year:a.week-b.week);
   const empSet=new Set(employees);
-  const acc={};employees.forEach(e=>acc[e]={byWeek:{},placements:new Set()});
+  const acc={};employees.forEach(e=>acc[e]={byWeek:{},placements:new Map()});
   const companyByWeek={};const companyPlacements=new Set();
   const missingTdcWeeks=[];
   sortedWeeks.forEach(({year,week})=>{
@@ -1545,17 +1574,20 @@ function computeCustomReport(weeks,employees){
       const{margin:m}=calcMargin(p,tdcRow);const contrib=(m*activeDays)/5;
       const num=p['Num']||p['Consultant Name'];
       companyByWeek[key]+=contrib;companyPlacements.add(num);
-      const roles=[p['BDM'],p['Recruiter'],p['Admin']].filter(Boolean);
-      const matched=[...new Set(roles.filter(r=>empSet.has(r)))];
+      // Each person is counted once per placement. Recruiter/Admin hold full credit; a BDM on a shared placement holds half.
+      // If one person holds several roles on the same placement, their largest credit applies.
+      const credit={};const bump=(n,sh)=>{if(n&&empSet.has(n))credit[n]=Math.max(credit[n]||0,sh);};
+      bdmCredits(p).forEach(([n,sh])=>bump(n,sh));bump(p['Recruiter'],1);bump(p['Admin'],1);
+      const matched=Object.keys(credit);
       if(matched.length===0)return;
-      matched.forEach(name=>{acc[name].byWeek[key]=(acc[name].byWeek[key]||0)+contrib;acc[name].placements.add(num);});
+      matched.forEach(name=>{const sh=credit[name];acc[name].byWeek[key]=(acc[name].byWeek[key]||0)+contrib*sh;acc[name].placements.set(num,Math.max(acc[name].placements.get(num)||0,sh));});
     });
   });
   const wkCount=sortedWeeks.length||1;
   const rows=employees.map(name=>{
     const byWeek=sortedWeeks.map(({year,week})=>({year,week,awm:acc[name].byWeek[`${year}-W${week}`]||0}));
     const sum=byWeek.reduce((s,w)=>s+w.awm,0);
-    return{name,byWeek,avg:sum/wkCount,count:acc[name].placements.size};
+    return{name,byWeek,avg:sum/wkCount,count:[...acc[name].placements.values()].reduce((a,v)=>a+v,0)};
   }).sort((a,b)=>b.avg-a.avg);
   const companyWeekTotals=sortedWeeks.map(({year,week})=>companyByWeek[`${year}-W${week}`]||0);
   const companyAvg=companyWeekTotals.reduce((s,v)=>s+v,0)/wkCount;
