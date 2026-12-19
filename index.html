@@ -316,7 +316,7 @@ function countdownParts(diffMs){
     <div class="card"><h2 style="font-size:18px;font-weight:700;margin-bottom:16px">Sales AWM</h2><div class="tbl-wrap"><table id="tsales" class="dash-tbl"></table></div></div>
     <div class="card"><h2 style="font-size:18px;font-weight:700;margin-bottom:16px">Recruiting AWM</h2><div class="tbl-wrap"><table id="trec" class="dash-tbl"></table></div></div>
   </div>
-  <div class="card"><h2 style="font-size:18px;font-weight:700;margin-bottom:16px">Administration AWM</h2><div class="tbl-wrap"><table id="tadmin" class="dash-tbl"></table></div></div>
+  <div class="card"><h2 style="font-size:18px;font-weight:700;margin-bottom:16px">Operations AWM</h2><div class="tbl-wrap"><table id="tadmin" class="dash-tbl"></table></div></div>
   <div class="card"><h2 style="font-size:18px;font-weight:700;margin-bottom:16px">Top Clients</h2><div class="tbl-wrap"><table id="tclients"></table></div></div>
 </div>
 
@@ -429,7 +429,7 @@ function countdownParts(diffMs){
         <div class="card"><h2>Recruiters</h2><div class="pill-list" id="lrec"></div>
           <div style="display:flex;gap:8px"><input id="nrec" placeholder="Name" style="max-width:200px"><button class="btn btn-primary btn-sm" onclick="addP('rec')">Add</button></div></div>
       </div>
-      <div class="card" style="max-width:480px"><h2>Admins</h2><div class="pill-list" id="ladm"></div>
+      <div class="card" style="max-width:480px"><h2>Operations</h2><div class="pill-list" id="ladm"></div>
         <div style="display:flex;gap:8px"><input id="nadm" placeholder="Name" style="max-width:200px"><button class="btn btn-primary btn-sm" onclick="addP('adm')">Add</button></div></div>
     </div>
     <div id="sg" class="section">
@@ -490,7 +490,7 @@ function countdownParts(diffMs){
   <div id="rpt-empty" style="color:var(--muted);font-size:14px;padding:48px;text-align:center">Select a date range above and click <strong>Generate Report</strong> to view AWM for that period.</div>
   <div class="card" style="margin-top:24px">
     <h2>Custom Report — By Employee</h2>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Pick one or more weeks and one or more people (BDM, Recruiter, or Admin) — each person's AWM combines every role they touched, counted once per placement even if they held more than one role on it.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Pick one or more weeks and one or more people (BDM, Recruiter, or Operations) — each person's AWM combines every role they touched, counted once per placement even if they held more than one role on it.</p>
     <div class="grid2" style="margin-bottom:16px">
       <div>
         <label>Weeks</label>
@@ -564,11 +564,11 @@ function countdownParts(diffMs){
     <div><label>BDM *</label><select id="fbd"></select></div>
     <div><label>BDM 2 <span style="font-weight:400;color:var(--muted)">(optional — shares 50/50)</span></label><select id="fbd2"><option value="">— none —</option></select></div>
     <div><label>Recruiter *</label><select id="fre"></select></div>
-    <div><label>Admin</label><select id="fad"><option value="">— none —</option></select></div>
+    <div><label>Operations</label><select id="fad"><option value="">— none —</option></select></div>
   </div>
   <div class="form-row">
-    <div><label>Start date *</label><input id="fsd" type="date" onchange="calcLength();syncOSD()"></div>
-    <div><label>End date</label><input id="fed" type="date" onchange="calcLength()"></div>
+    <div><label>Start date *</label><input id="fsd" type="date" onchange="calcLength();syncOSD();updateEndNote()"></div>
+    <div><label>End date</label><input id="fed" type="date" onchange="calcLength();updateEndNote()"><div id="fed-note" style="font-size:11px;margin-top:3px"></div></div>
     <div><label>Length (months, auto)</label><input id="flm" disabled style="background:#f5f5f3;color:var(--muted)"></div>
     <div><label id="fosd-label">Original Start Date</label><input id="fosd" type="date"></div>
   </div>
@@ -768,8 +768,40 @@ function typeBadge(t){if(!t)return'';if(t.startsWith('Adjustment'))return`<span 
 const PERM_HOURS_LEGACY=160,PERM_HOURS_NEW=520;
 function updateAENote(){
   const t=$('ft').value,n=$('fAE-note'),v=$('fAE').value;if(!n)return;
+  setTimeout(updateEndNote,0);   // keep the End-date hint in step (runs after the form fields are filled)
   if(!isPermType(t)){n.textContent='';return;}
-  n.textContent=v==='520'?'13-week basis (520 h). Set the End date 13 weeks after the Start date.':'Original 4-week basis (160 h) — keeps the old calculation.';
+  n.textContent=v==='520'?'13-week basis (520 h). The End date must be exactly 13 weeks after the Start date (see below the End date).':'Original 4-week basis (160 h) — keeps the old calculation.';
+}
+// ── NEW PERM = EXACTLY 13 WEEKS ──────────────────────────────────────────────
+// The AWM counts a placement's active days as every Mon–Fri between Start and End (inclusive). A new Perm (520 h) is spread
+// over 13 weeks, i.e. exactly 65 workdays, so its End date must be the 65th workday counting from the Start date.
+// e.g. Mon Dec 7, 2026 -> Fri Mar 5, 2027.  Only applies to Type "Perm" on the 520 basis: old 160-hour Perm placements and
+// Adjustment (Perm) lines are never checked.
+const PERM_WORKDAYS=13*5;
+function permExpectedEnd(startStr){
+  const d=new Date(startStr+'T00:00:00Z');if(isNaN(d))return'';let n=0;
+  for(let guard=0;guard<400;guard++){const dow=d.getUTCDay();if(dow!==0&&dow!==6){n++;if(n===PERM_WORKDAYS)return d.toISOString().slice(0,10);}d.setUTCDate(d.getUTCDate()+1);}
+  return'';
+}
+function fmtLongDate(str){const d=new Date(str+'T00:00:00Z');return isNaN(d)?str:d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});}
+function permEndCheck(){   // -> {applies, ok, exp, msg}
+  const applies=$('ft').value==='Perm'&&$('fAE').value===String(PERM_HOURS_NEW);
+  const st=$('fsd').value,en=$('fed').value;
+  if(!applies||!st)return{applies,ok:true,exp:'',msg:''};
+  const exp=permExpectedEnd(st);if(!exp)return{applies,ok:true,exp:'',msg:''};
+  if(en===exp)return{applies,ok:true,exp,msg:''};
+  const msg=en?`A new Perm placement must run exactly 13 weeks (65 workdays, Mon–Fri). For a Start date of ${fmtLongDate(st)}, the End date must be ${fmtLongDate(exp)}.`
+              :`A new Perm placement needs an End date. For a Start date of ${fmtLongDate(st)}, 13 weeks ends on ${fmtLongDate(exp)}.`;
+  return{applies,ok:false,exp,msg};
+}
+function useExpectedEnd(){const c=permEndCheck();if(c.exp){$('fed').value=c.exp;calcLength();updateEndNote();}}
+function updateEndNote(){
+  const n=$('fed-note');if(!n)return;const c=permEndCheck();
+  if(!c.applies){n.innerHTML='';return;}
+  if(!$('fsd').value){n.style.color='var(--muted)';n.textContent='New Perm = exactly 13 weeks. Pick a Start date to see the required End date.';return;}
+  if(c.ok){n.style.color='var(--muted)';n.textContent='✓ 13 weeks (65 workdays)';return;}
+  n.style.color='var(--danger)';
+  n.innerHTML=`${$('fed').value?'Must be':'Required:'} <a href="#" onclick="useExpectedEnd();return false" style="color:inherit;font-weight:600">${fmtLongDate(c.exp)}</a> (13 weeks) — click to use it`;
 }
 // keepStored=true when an existing placement is being loaded (its own stored value is applied right after)
 function onTypeChange(keepStored){
@@ -921,7 +953,7 @@ async function _loadData(force=false){
 const DDStore={};
 // ── SPLIT PLACEMENTS (optional 'BDM 2') ───────────────────────────────────────
 // A placement with a second BDM is shared 50/50: each BDM gets half the AWM and counts as half a placement.
-// Recruiter, Admin, client tables and company totals are never affected (the placement is still counted once).
+// Recruiter, Operations (sheet column 'Admin'), client tables and company totals are never affected (the placement is still counted once).
 function bdmSecond(p){const b1=p['BDM']||'',b2=String(p['BDM 2']||'').trim();return(b2&&b2!==b1)?b2:'';}
 function bdmCredits(p){const b1=p['BDM']||'Unknown',b2=bdmSecond(p);return b2?[[b1,0.5],[b2,0.5]]:[[b1,1]];}
 function bdmShare(p,name){const c=bdmCredits(p).find(x=>x[0]===name);return c?c[1]:1;}
@@ -991,17 +1023,17 @@ function renderDash(){
   const restKey=storeDDKey(`cl_rest_${week}_${year}`,'All the rest','Client',rest.ps);
   $('tclients').innerHTML=`<thead><tr><th>#</th><th>Direct Client</th><th>#</th><th>AWM</th><th>Share</th></tr></thead><tbody>${clRows}${sorted.length>10?`<tr><td></td><td style="color:var(--muted)">All the rest</td><td>${rest.n}</td><td>${fmtAWMLink(rest.awm,`openDDByKey('${restKey}',${week},${year})`)}</td><td style="color:var(--muted);font-size:12px">${total?Math.round(rest.awm/total*100):0}%</td></tr>`:''}</tbody><tfoot><tr><td></td><td>Total</td><td>${cnt}</td><td>${fmtAWM(total)}</td><td>100%</td></tr></tfoot>`;
 
-  // ── Administration AWM ────────────────────────────────────────────────────
+  // ── Operations AWM (the sheet column is still called 'Admin') ────────────────────────────────────────────────────
   const admEntries=Object.entries(byAdmin).sort((a,b)=>b[1].awm-a[1].awm);
   if(admEntries.length===0){
-    $('tadmin').innerHTML=`<thead><tr><th>Admin</th><th>#</th><th>AWM</th></tr></thead><tbody><tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">No admin-assigned placements this week</td></tr></tbody>`;
+    $('tadmin').innerHTML=`<thead><tr><th>Operations</th><th>#</th><th>AWM</th></tr></thead><tbody><tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">No Operations-assigned placements this week</td></tr></tbody>`;
   }else{
     const admTotal=admEntries.reduce((s,[,v])=>s+v.awm,0);
     const admRows=admEntries.map(([nm,{awm,n,ps}])=>{
-      const key=storeDDKey(`adm_${nm}_${week}_${year}`,nm,'Administration',ps);
+      const key=storeDDKey(`adm_${nm}_${week}_${year}`,nm,'Operations',ps);
       return`<tr><td>${nm}</td><td>${n}</td><td>${fmtAWMLink(awm,`openDDByKey('${key}',${week},${year})`)}</td></tr>`;
     }).join('');
-    $('tadmin').innerHTML=`<thead><tr><th>Admin</th><th>#</th><th>AWM</th></tr></thead><tbody>${admRows}</tbody><tfoot><tr><td>Total</td><td></td><td>${fmtAWM(admTotal)}</td></tr></tfoot>`;
+    $('tadmin').innerHTML=`<thead><tr><th>Operations</th><th>#</th><th>AWM</th></tr></thead><tbody>${admRows}</tbody><tfoot><tr><td>Total</td><td></td><td>${fmtAWM(admTotal)}</td></tr></tfoot>`;
   }
 }
 
@@ -1205,6 +1237,7 @@ async function savePL(){
   const bdm=$('fbd').value,bdm2=$('fbd2').value,rec=$('fre').value,start=$('fsd').value;
   if(!name||!role||!dc||!bdm||!rec||!start){alert('Fill all required fields (*)');return;}
   if(bdm2&&bdm2===bdm){alert('BDM 2 must be a different person than BDM. Leave BDM 2 as "— none —" if the placement is not shared.');return;}
+  {const pc=permEndCheck();if(!pc.ok){alert(pc.msg);return;}}
   const data={...(S.editing?{'Num':S.editing}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'BDM 2':bdm2,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
   toast(S.editing?'Updating…':'Saving…');
   const res=await apiPost({action:S.editing?'updatePlacement':'addPlacement',data});
@@ -1218,6 +1251,7 @@ async function submitPL(){
   const bdm=$('fbd').value,bdm2=$('fbd2').value,rec=$('fre').value,start=$('fsd').value;
   if(!name||!role||!dc||!bdm||!rec||!start){alert('Fill all required fields (*)');return;}
   if(bdm2&&bdm2===bdm){alert('BDM 2 must be a different person than BDM. Leave BDM 2 as "— none —" if the placement is not shared.');return;}
+  {const pc=permEndCheck();if(!pc.ok){alert(pc.msg);return;}}
   const data={...(S.editRequestNum?{'Num':S.editRequestNum}:{}),'Place':+$('fp').value||1,'Type':$('ft').value,'Consultant Name':name,'Role':role,'Direct client':dc,'End client':$('fec').value.trim(),'Country - Direct client':getCountryVal('fcdc','fcdc-other'),'Country - End client':getCountryVal('fcec','fcec-other'),'BDM':bdm,'BDM 2':bdm2,'Recruiter':rec,'Admin':$('fad').value,'Start date':start,'End date':$('fed').value||'','Original Start Date':$('fosd').value||start,'Length in months':parseFloat($('flm').value)||'','Cost in local currency':parseN($('fP').value),'Currency of Cost':$('fQ').value,'Frequency Cost':parseN($('fS').value),'Taxes on Cost %':parseN($('fT').value),'Fees Cost $/hr':parseN($('fU').value),'Currency of Taxes or fees based Cost':$('fV').value,'Taxes or fees based on BILL RATE in %':parseN($('fX').value),'Rate in local currency':parseN($('fAB').value),'Currency of Rate':$('fAC').value,'Frequency Bill Rate':parseN($('fAE').value),'Taxes on Cost % (Rate)':parseN($('fAF').value),'Fees Rate $/hr':parseN($('fAG').value),'Currency of Taxes or fees based Bill Rate':$('fAH').value,'Taxes or fees based on RATE in %':parseN($('fAJ').value),'% time assigned - %':getAOValue(),'Chain of contracting companies':$('fch').value.trim(),'Notes':$('fno').value.trim()};
   const isEditReq=!!S.editRequestNum;
   toast(isEditReq?'Submitting edit for approval…':'Submitting for approval…');
@@ -1252,7 +1286,7 @@ function viewPL(num){
     <div class="form-row">${reqDetailRow('Type',p['Type'])}${reqDetailRow('# Placed',p['Place'])}${reqDetailRow('Consultant',p['Consultant Name'])}</div>
     <div class="form-row">${reqDetailRow('Role',p['Role'])}${reqDetailRow('Direct client',p['Direct client']||p['Direct Client'])}${reqDetailRow('End client',p['End client']||p['End Client'])}</div>
     <div class="form-row">${reqDetailRow('Country (direct)',p['Country - Direct client'])}${reqDetailRow('Country (end)',p['Country - End client'])}</div>
-    <div class="form-row">${reqDetailRow('BDM',p['BDM'])}${bdmSecond(p)?reqDetailRow('BDM 2 (50/50 split)',p['BDM 2']):''}${reqDetailRow('Recruiter',p['Recruiter'])}${reqDetailRow('Admin',p['Admin'])}</div>
+    <div class="form-row">${reqDetailRow('BDM',p['BDM'])}${bdmSecond(p)?reqDetailRow('BDM 2 (50/50 split)',p['BDM 2']):''}${reqDetailRow('Recruiter',p['Recruiter'])}${reqDetailRow('Operations',p['Admin'])}</div>
     <div class="form-row">${reqDetailRow('Start date',fmtD(p['Start date']||p['Start']))}${reqDetailRow('End date',fmtD(p['End date']||p['End']))}${reqDetailRow('Length (months)',p['Length in months'])}</div>
     <div class="form-row">${reqDetailRow('Original Start Date',fmtD(p['Original Start Date']))}</div>
     <div class="sec-lbl sec-lbl-cost">Cost</div>
@@ -1328,7 +1362,7 @@ function openReqReview(requestId,mode){
     <div class="form-row">${field('Type','Type')}${field('# Placed','Place')}${field('Consultant','Consultant Name')}</div>
     <div class="form-row">${field('Role','Role')}${field('Direct client','Direct client')}${field('End client','End client')}</div>
     <div class="form-row">${field('Country (direct)','Country - Direct client')}${field('Country (end)','Country - End client')}</div>
-    <div class="form-row">${field('BDM','BDM')}${field('BDM 2 (50/50 split)','BDM 2')}${field('Recruiter','Recruiter')}${field('Admin','Admin')}</div>
+    <div class="form-row">${field('BDM','BDM')}${field('BDM 2 (50/50 split)','BDM 2')}${field('Recruiter','Recruiter')}${field('Operations','Admin')}</div>
     <div class="form-row">${field('Start date','Start date',fmtD)}${field('End date','End date',fmtD)}${field('Length (months)','Length in months')}</div>
     <div class="form-row">${field('Original Start Date','Original Start Date',fmtD)}</div>
     <div class="sec-lbl sec-lbl-cost">Cost</div>
@@ -1599,7 +1633,7 @@ function computeCustomReport(weeks,employees){
       const{margin:m}=calcMargin(p,tdcRow);const contrib=(m*activeDays)/5;
       const num=p['Num']||p['Consultant Name'];
       companyByWeek[key]+=contrib;companyPlacements.add(num);
-      // Each person is counted once per placement. Recruiter/Admin hold full credit; a BDM on a shared placement holds half.
+      // Each person is counted once per placement. Recruiter/Operations (sheet column 'Admin') hold full credit; a BDM on a shared placement holds half.
       // If one person holds several roles on the same placement, their largest credit applies.
       const credit={};const bump=(n,sh)=>{if(n&&empSet.has(n))credit[n]=Math.max(credit[n]||0,sh);};
       bdmCredits(p).forEach(([n,sh])=>bump(n,sh));bump(p['Recruiter'],1);bump(p['Admin'],1);
